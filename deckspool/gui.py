@@ -1702,7 +1702,7 @@ class DeckSpoolApp(QMainWindow):
 
         # Other preprocessing toggles
         toggles = [
-            ("ignore_chrome_switch", "Ignore Player Chrome (Mask top 3% & bottom 5% titles/seekbars)", True),
+            ("ignore_chrome_switch", "Ignore Player UI (Mask top 3% & bottom 5% titles/seekbars)", True),
             ("auto_crop_switch", "Canvas Auto-Crop (Detect and remove black letterbox/pillarbox borders)", False),
             ("prune_duplicates_switch", "Global Duplicate Truncation (Prune recurring slides, keep 1st appearance)", True),
             ("filter_narrator_switch", "Filter Full-Human Narrator Frames (Remove camera cuts to speaker)", True),
