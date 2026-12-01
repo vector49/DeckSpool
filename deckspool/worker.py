@@ -26,6 +26,7 @@ import cv2
 from deckspool.config import (
     ExtractionConfig,
     SourceType,
+    TimestampPosition,
     WorkerMessage,
     WorkerMessageType,
 )
@@ -259,7 +260,10 @@ class ExtractionWorker(threading.Thread):
                 slides=slides,
                 output_path=clean_file_path(self.config.output_path),
                 canvas_auto_crop=self.config.canvas_auto_crop,
-                progress_callback=pdf_status
+                progress_callback=pdf_status,
+                add_timestamp=getattr(self.config, "add_timestamp", False),
+                timestamp_position=getattr(self.config, "timestamp_position", TimestampPosition.BOTTOM_RIGHT),
+                video_duration_sec=duration_sec,
             )
 
             total_elapsed = time.time() - start_time

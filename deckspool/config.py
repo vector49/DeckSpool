@@ -35,6 +35,13 @@ class PresenterMaskMode(str, Enum):
     CUSTOM = "Custom Normalized Box"
 
 
+class TimestampPosition(str, Enum):
+    TOP_LEFT = "Top-Left"
+    TOP_RIGHT = "Top-Right"
+    BOTTOM_LEFT = "Bottom-Left"
+    BOTTOM_RIGHT = "Bottom-Right"
+
+
 @dataclass
 class ExtractionConfig:
     """Extraction parameters and options."""
@@ -56,6 +63,8 @@ class ExtractionConfig:
     canvas_auto_crop: bool = False      # Auto-detect black bars/letterboxing and crop PDF canvas
     prune_global_duplicates: bool = True # Review whole presentation and truncate repetitive slides (keep 1st appearance)
     filter_narrator_frames: bool = True  # Automatically filter out full-human camera cuts to speaker
+    add_timestamp: bool = False          # Stamp slide capture timestamp onto exported PDF pages
+    timestamp_position: TimestampPosition = TimestampPosition.BOTTOM_RIGHT
 
 
 class WorkerMessageType(str, Enum):

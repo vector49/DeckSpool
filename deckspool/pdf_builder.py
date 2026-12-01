@@ -18,9 +18,11 @@ import os
 import tempfile
 import logging
 from typing import List, Optional, Callable
+import numpy as np
 import cv2
 import img2pdf
 
+from deckspool.config import TimestampPosition
 from deckspool.detector import Slide
 from deckspool.roi import detect_canvas_crop_box
 
@@ -32,11 +34,69 @@ class PDFBuilderError(Exception):
     pass
 
 
+def format_slide_timestamp(seconds: float, include_hours: bool = False) -> str:
+    """Formats slide capture time as HH:MM:SS (>= 1h videos) or MM:SS (< 1h videos)."""
+    total_sec = max(0, int(seconds))
+    hrs = total_sec // 3600
+    mins = (total_sec % 3600) // 60
+    secs = total_sec % 60
+    if include_hours or hrs > 0:
+        return f"{hrs:02d}:{mins:02d}:{secs:02d}"
+    return f"{mins:02d}:{secs:02d}"
+
+
+def draw_timestamp_overlay(
+    frame_bgr: np.ndarray,
+    timestamp_text: str,
+    position: TimestampPosition = TimestampPosition.BOTTOM_RIGHT,
+) -> np.ndarray:
+    """Draws a small solid black rectangle with white timestamp text in the selected corner."""
+    if frame_bgr is None or frame_bgr.size == 0:
+        return frame_bgr
+
+    out = frame_bgr.copy()
+    h, w = out.shape[:2]
+
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    font_scale = max(0.4, (h / 1080.0) * 0.75)
+    thickness = max(1, int(round(font_scale * 2)))
+
+    (text_w, text_h), _ = cv2.getTextSize(timestamp_text, font, font_scale, thickness)
+    pad_x = max(6, int(round(font_scale * 12)))
+    pad_y = max(4, int(round(font_scale * 10)))
+    box_w = text_w + 2 * pad_x
+    box_h = text_h + 2 * pad_y
+    margin = max(8, int(round(h * 0.015)))
+
+    if position == TimestampPosition.TOP_LEFT:
+        x1, y1 = margin, margin
+    elif position == TimestampPosition.TOP_RIGHT:
+        x1, y1 = w - margin - box_w, margin
+    elif position == TimestampPosition.BOTTOM_LEFT:
+        x1, y1 = margin, h - margin - box_h
+    else:  # TimestampPosition.BOTTOM_RIGHT
+        x1, y1 = w - margin - box_w, h - margin - box_h
+
+    x1 = max(0, min(max(0, w - box_w), x1))
+    y1 = max(0, min(max(0, h - box_h), y1))
+    x2 = min(w, x1 + box_w)
+    y2 = min(h, y1 + box_h)
+
+    cv2.rectangle(out, (x1, y1), (x2, y2), (0, 0, 0), -1)
+    text_x = x1 + pad_x
+    text_y = y1 + pad_y + text_h
+    cv2.putText(out, timestamp_text, (text_x, text_y), font, font_scale, (255, 255, 255), thickness, cv2.LINE_AA)
+    return out
+
+
 def compile_slides_to_pdf(
     slides: List[Slide],
     output_path: str,
     canvas_auto_crop: bool = False,
-    progress_callback: Optional[Callable[[str], None]] = None
+    progress_callback: Optional[Callable[[str], None]] = None,
+    add_timestamp: bool = False,
+    timestamp_position: TimestampPosition = TimestampPosition.BOTTOM_RIGHT,
+    video_duration_sec: Optional[float] = None,
 ) -> str:
     """Compiles unique high-resolution slides into a clean, lossless PDF.
     
@@ -66,6 +126,12 @@ def compile_slides_to_pdf(
             if crop_box:
                 logger.info(f"Auto-crop box detected: {crop_box}")
 
+        use_hours = (
+            video_duration_sec >= 3600.0
+            if video_duration_sec is not None
+            else any(s.timestamp >= 3600.0 for s in slides)
+        )
+
         total_slides = len(slides)
         for i, slide in enumerate(slides):
             if progress_callback and (i % max(1, total_slides // 5) == 0 or i == total_slides - 1):
@@ -77,6 +143,10 @@ def compile_slides_to_pdf(
             if crop_box:
                 x1, y1, x2, y2 = crop_box
                 frame = frame[y1:y2, x1:x2]
+
+            if add_timestamp:
+                ts_text = format_slide_timestamp(slide.timestamp, include_hours=use_hours)
+                frame = draw_timestamp_overlay(frame, ts_text, timestamp_position)
 
             temp_img_path = os.path.join(temp_dir, f"slide_{i:04d}.png")
             # Write lossless PNG

@@ -784,5 +784,96 @@ class TestPathAutoformatting(unittest.TestCase):
         app.destroy()
 
 
+class TestTimestampOverlay(unittest.TestCase):
+    """Tests for slide timestamp formatting, corner box sizing, and PDF compilation."""
+
+    def test_format_slide_timestamp_under_and_over_one_hour(self):
+        from deckspool.pdf_builder import format_slide_timestamp
+
+        # Under 1 hour video -> MM:SS format
+        self.assertEqual(format_slide_timestamp(0, include_hours=False), "00:00")
+        self.assertEqual(format_slide_timestamp(75, include_hours=False), "01:15")
+        self.assertEqual(format_slide_timestamp(3599, include_hours=False), "59:59")
+
+        # 1 hour or longer video -> HH:MM:SS format even for early slides
+        self.assertEqual(format_slide_timestamp(75, include_hours=True), "00:01:15")
+        self.assertEqual(format_slide_timestamp(3661, include_hours=False), "01:01:01")
+        self.assertEqual(format_slide_timestamp(3661, include_hours=True), "01:01:01")
+
+    def test_draw_timestamp_overlay_all_four_corners_and_box_size(self):
+        from deckspool.config import TimestampPosition
+        from deckspool.pdf_builder import draw_timestamp_overlay
+
+        base = np.full((720, 1280, 3), 240, dtype=np.uint8)
+
+        # Verify each corner receives the black box and white text while others stay bright
+        corner_regions = {
+            TimestampPosition.TOP_LEFT: (slice(0, 80), slice(0, 260)),
+            TimestampPosition.TOP_RIGHT: (slice(0, 80), slice(1020, 1280)),
+            TimestampPosition.BOTTOM_LEFT: (slice(640, 720), slice(0, 260)),
+            TimestampPosition.BOTTOM_RIGHT: (slice(640, 720), slice(1020, 1280)),
+        }
+
+        for pos, (ys, xs) in corner_regions.items():
+            stamped = draw_timestamp_overlay(base, "01:02:03", pos)
+            # Original base must not be mutated
+            self.assertTrue(np.all(base == 240))
+            # Selected corner has dark box pixels (0,0,0) and white text pixels (255,255,255)
+            roi = stamped[ys, xs]
+            self.assertGreater(np.count_nonzero(np.all(roi == 0, axis=2)), 500, f"No black box in {pos}")
+            self.assertGreater(np.count_nonzero(np.all(roi == 255, axis=2)), 50, f"No white text in {pos}")
+
+            # Other corners must remain untouched (all 240)
+            for other_pos, (oys, oxs) in corner_regions.items():
+                if other_pos != pos:
+                    self.assertTrue(np.all(stamped[oys, oxs] == 240), f"Unexpected drawing in {other_pos} when {pos} selected")
+
+        # Box for MM:SS (< 1 hour) must be strictly smaller than HH:MM:SS (>= 1 hour)
+        short_stamped = draw_timestamp_overlay(base, "05:30", TimestampPosition.BOTTOM_RIGHT)
+        long_stamped = draw_timestamp_overlay(base, "01:05:30", TimestampPosition.BOTTOM_RIGHT)
+
+        short_black_px = np.count_nonzero(np.all(short_stamped == 0, axis=2))
+        long_black_px = np.count_nonzero(np.all(long_stamped == 0, axis=2))
+        self.assertLess(short_black_px, long_black_px, "MM:SS box must be smaller than HH:MM:SS box")
+
+    def test_compile_slides_to_pdf_with_timestamp(self):
+        import pypdfium2
+        from deckspool.config import TimestampPosition
+        from deckspool.detector import Slide
+        from deckspool.pdf_builder import compile_slides_to_pdf
+
+        frame = np.full((720, 1280, 3), 240, dtype=np.uint8)
+        slide = Slide(index=1, timestamp=125.0, frame_high_res=frame)
+
+        temp_dir = tempfile.mkdtemp(prefix="deckspool_ts_pdf_")
+        pdf_on = os.path.join(temp_dir, "with_ts.pdf")
+        pdf_off = os.path.join(temp_dir, "without_ts.pdf")
+
+        try:
+            compile_slides_to_pdf(
+                [slide],
+                pdf_on,
+                add_timestamp=True,
+                timestamp_position=TimestampPosition.TOP_LEFT,
+                video_duration_sec=1800.0,
+            )
+            compile_slides_to_pdf([slide], pdf_off, add_timestamp=False)
+
+            doc_on = pypdfium2.PdfDocument(pdf_on)
+            img_on = np.array(doc_on[0].render(scale=1.0).to_pil())
+            doc_on.close()
+
+            doc_off = pypdfium2.PdfDocument(pdf_off)
+            img_off = np.array(doc_off[0].render(scale=1.0).to_pil())
+            doc_off.close()
+
+            # Top-left corner should have dark box when enabled, and remain bright when disabled
+            self.assertLess(np.min(img_on[:80, :200]), 20)
+            self.assertGreater(np.min(img_off[:80, :200]), 220)
+        finally:
+            import shutil
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

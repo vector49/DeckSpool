@@ -698,6 +698,42 @@ class TestPySide6GUI(unittest.TestCase):
         if app_inst:
             self.assertFalse(app_inst.windowIcon().isNull(), "QApplication windowIcon must be set")
 
+    def test_timestamp_toggle_and_corner_dropdown(self):
+        """Verify timestamp toggle switch, corner dropdown, alignment, and active/inactive styling."""
+        from deckspool.config import TimestampPosition
+
+        # 1. Alignment relative to card_03 (16px margins on both sides)
+        self.gui.show()
+        self.gui.update_idletasks()
+        card3 = self.gui.findChild(object, "card_03")
+        pos_in_card = self.gui.timestamp_frame.mapTo(card3, self.gui.timestamp_frame.rect().topLeft())
+        card_border = int(round(self.gui.theme.border_width))
+        left_gap = pos_in_card.x() - card_border
+        right_gap = (card3.width() - card_border) - (pos_in_card.x() + self.gui.timestamp_frame.width())
+        self.assertEqual(left_gap, 16)
+        self.assertEqual(right_gap, 16)
+
+        # 2. Initially OFF: dropdown is disabled and frame is greyed out (#f3f4f6)
+        self.assertFalse(self.gui.timestamp_switch.isChecked())
+        self.assertFalse(self.gui.timestamp_pos_dropdown.isEnabled())
+        self.assertIn("#f3f4f6", self.gui.timestamp_frame.styleSheet())
+
+        # 3. Toggle ON: dropdown enabled, Buttercream frame (#fefce8), all 4 corners available
+        self.gui.timestamp_switch.setChecked(True)
+        self.gui.update_idletasks()
+        self.assertTrue(self.gui.timestamp_pos_dropdown.isEnabled())
+        self.assertIn("#fefce8", self.gui.timestamp_frame.styleSheet())
+
+        for corner in TimestampPosition:
+            self.gui.timestamp_pos_dropdown.set(corner.value)
+            self.assertEqual(self.gui.timestamp_pos_dropdown.get(), corner.value)
+
+        # 4. Toggle OFF: disables dropdown and greys out frame again
+        self.gui.timestamp_switch.setChecked(False)
+        self.gui.update_idletasks()
+        self.assertFalse(self.gui.timestamp_pos_dropdown.isEnabled())
+        self.assertIn("#f3f4f6", self.gui.timestamp_frame.styleSheet())
+
 
 if __name__ == "__main__":
     unittest.main()

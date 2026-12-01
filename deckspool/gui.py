@@ -75,6 +75,7 @@ from deckspool.config import (
     ExtractionConfig,
     SourceType,
     PresenterMaskMode,
+    TimestampPosition,
     WorkerMessage,
     WorkerMessageType,
 )
@@ -1718,6 +1719,55 @@ class DeckSpoolApp(QMainWindow):
             card_layout.addWidget(t_row)
             setattr(self, attr_name, sw)
 
+        # Slide Timestamp Overlay Toggle + Corner Sub-frame
+        ts_toggle_row = QWidget(card)
+        tst_layout = QHBoxLayout(ts_toggle_row)
+        tst_layout.setContentsMargins(16, 2, 16, 2)
+
+        self.timestamp_switch = NeoSwitch("Add Timestamp Overlay to Slides", ts_toggle_row)
+        self.timestamp_switch.toggled.connect(self._on_toggle_timestamp)
+        tst_layout.addWidget(self.timestamp_switch)
+        card_layout.addWidget(ts_toggle_row)
+
+        self.timestamp_frame = QFrame(card)
+        self.timestamp_frame.setObjectName("timestamp_frame")
+        self.timestamp_frame.setStyleSheet(f"""
+            QFrame#timestamp_frame {{
+                background-color: {COLOR_CARD_BG_ALT};
+                border: 1.5px solid {self.theme.border};
+                border-radius: 0px;
+            }}
+        """)
+        tsf_layout = QVBoxLayout(self.timestamp_frame)
+        tsf_layout.setContentsMargins(12, 8, 12, 8)
+        tsf_layout.setSpacing(6)
+
+        ts_select_row = QWidget(self.timestamp_frame)
+        tss_layout = QHBoxLayout(ts_select_row)
+        tss_layout.setContentsMargins(0, 0, 0, 0)
+        tss_layout.setSpacing(8)
+
+        self.timestamp_pos_label = NeoLabel("Timestamp Corner:", ts_select_row)
+        self.timestamp_pos_label.setFont(font_manager.create_qfont("body", size=10, weight=QFont.Bold))
+        self.timestamp_pos_label.setStyleSheet(f"color: {self.theme.text}; border: none; font-weight: bold; font-family: 'Plus Jakarta Sans', sans-serif;")
+        tss_layout.addWidget(self.timestamp_pos_label)
+
+        self.timestamp_pos_dropdown = NeoComboBox(
+            ts_select_row,
+            values=[p.value for p in TimestampPosition],
+        )
+        self.timestamp_pos_dropdown.set(TimestampPosition.BOTTOM_RIGHT.value)
+        tss_layout.addWidget(self.timestamp_pos_dropdown, stretch=1)
+        tsf_layout.addWidget(ts_select_row)
+
+        ts_frame_row = QWidget(card)
+        tsfr_layout = QHBoxLayout(ts_frame_row)
+        tsfr_layout.setContentsMargins(16, 2, 16, 6)
+        tsfr_layout.addWidget(self.timestamp_frame)
+        card_layout.addWidget(ts_frame_row)
+
+        self._on_toggle_timestamp()
+
         self.left_col_layout.addWidget(card)
 
     def _build_right_preview_panel(self):
@@ -2132,6 +2182,36 @@ class DeckSpoolApp(QMainWindow):
                 self.custom_box_label.setStyleSheet(f"color: {t.text_dim}; border: none; font-weight: bold; font-family: 'Plus Jakarta Sans', sans-serif;")
             self.custom_box_entry.setEnabled(False)
 
+    def _on_toggle_timestamp(self):
+        self._update_timestamp_ui_state()
+
+    def _update_timestamp_ui_state(self):
+        enabled = self.timestamp_switch.isChecked()
+        t = getattr(self, "theme", LIGHT_THEME)
+
+        if enabled:
+            self.timestamp_frame.setStyleSheet(f"""
+                QFrame#timestamp_frame {{
+                    background-color: {t.card_bg_alt};
+                    border: 1.5px solid {t.border};
+                    border-radius: 0px;
+                }}
+            """)
+            if hasattr(self, "timestamp_pos_label"):
+                self.timestamp_pos_label.setStyleSheet(f"color: {t.text}; border: none; font-weight: bold; font-family: 'Plus Jakarta Sans', sans-serif;")
+            self.timestamp_pos_dropdown.setEnabled(True)
+        else:
+            self.timestamp_frame.setStyleSheet(f"""
+                QFrame#timestamp_frame {{
+                    background-color: {t.card_bg_inactive};
+                    border: 1.5px solid {t.border_muted};
+                    border-radius: 0px;
+                }}
+            """)
+            if hasattr(self, "timestamp_pos_label"):
+                self.timestamp_pos_label.setStyleSheet(f"color: {t.text_dim}; border: none; font-weight: bold; font-family: 'Plus Jakarta Sans', sans-serif;")
+            self.timestamp_pos_dropdown.setEnabled(False)
+
     # ---------------- Start & Cancellation Pipeline ----------------
 
     def _on_start_clicked(self):
@@ -2186,6 +2266,8 @@ class DeckSpoolApp(QMainWindow):
             canvas_auto_crop=self.auto_crop_switch.isChecked(),
             prune_global_duplicates=self.prune_duplicates_switch.isChecked(),
             filter_narrator_frames=self.filter_narrator_switch.isChecked(),
+            add_timestamp=self.timestamp_switch.isChecked(),
+            timestamp_position=TimestampPosition(self.timestamp_pos_dropdown.get()),
         )
 
         # Update UI state to processing
@@ -2549,9 +2631,14 @@ class DeckSpoolApp(QMainWindow):
         if hasattr(self, "custom_box_entry"):
             self.custom_box_entry.set_theme(t)
 
-        for sw_name in ["ignore_chrome_switch", "auto_crop_switch", "prune_duplicates_switch", "filter_narrator_switch"]:
+        for sw_name in ["ignore_chrome_switch", "auto_crop_switch", "prune_duplicates_switch", "filter_narrator_switch", "timestamp_switch"]:
             if hasattr(self, sw_name):
                 getattr(self, sw_name).set_theme(t)
+
+        if hasattr(self, "timestamp_frame"):
+            self._update_timestamp_ui_state()
+        if hasattr(self, "timestamp_pos_dropdown"):
+            self.timestamp_pos_dropdown.set_theme(t)
 
         # Right Column
         if hasattr(self, "right_col"):
