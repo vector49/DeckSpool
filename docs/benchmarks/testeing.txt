@@ -1,0 +1,17 @@
+[https://www.youtube.com/watch?v=vbhaZHpomg0]
+(https://www.youtube.com/watch?v=vbhaZHpomg0) - Serves as a zero-interference baseline with rapid slide switches and no presenter cutaways to verify quick smoke tests, ingestion speed, and clean PDF assembly.
+
+[https://www.youtube.com/watch?v=N8DOjUlTwHU]
+(https://www.youtube.com/watch?v=N8DOjUlTwHU) - Tests corner presenter masking (bottom-right/auto) and motion variance grid detection against continuous speaker movement in a standard webinar layout.
+
+[https://www.youtube.com/watch?v=UPcdbl_5_70]
+(https://www.youtube.com/watch?v=UPcdbl_5_70) - Stresses YuNet face detection and skin-tone filtering to suppress full-frame narrator camera cutaways between technical slides.
+
+[https://www.youtube.com/watch?v=_AEJHKGk9ns]
+(https://www.youtube.com/watch?v=_AEJHKGk9ns) - Evaluates debounce settling on progressive step-by-step slide animations and perceptual deduplication (dHash/SSIM) on recurring diagrams.
+
+[https://www.youtube.com/watch?v=KLS6MyTGUQQ]
+(https://www.youtube.com/watch?v=KLS6MyTGUQQ) - Tests low-luminance Gaussian-weighted SSIM and canvas auto-cropping boundaries on pitch-black/dark-mode slides without clipping dark edges.
+
+[https://www.youtube.com/watch?v=8KQuCtff_-Y]
+(https://www.youtube.com/watch?v=8KQuCtff_-Y) - Provides a quick 5-minute dark-mode alternative for testing dark theme handling.
