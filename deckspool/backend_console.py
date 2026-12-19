@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QCheckBox,
     QApplication,
+    QFileDialog,
 )
 from PySide6.QtCore import Qt, QObject, Signal
 from PySide6.QtGui import QFont, QTextCursor, QIcon, QKeySequence
@@ -415,6 +416,33 @@ class BackEndConsoleWindow(QMainWindow):
         self.autoscroll_cb.toggled.connect(self._on_autoscroll_toggled)
         b_layout.addWidget(self.autoscroll_cb)
 
+        # Benchmark Harness Button (Default vs. Auto-Tuned)
+        self.benchmark_btn = QPushButton("Benchmark", bar)
+        self.benchmark_btn.setFixedHeight(24)
+        self.benchmark_btn.setToolTip("Run Default vs. Auto-Tuned benchmark comparison harness")
+        if font_manager.is_loaded:
+            self.benchmark_btn.setFont(font_manager.create_qfont("code", size=8, weight=QFont.Bold))
+        else:
+            self.benchmark_btn.setFont(QFont("Consolas", 8, QFont.Bold))
+        self.benchmark_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #1e293b;
+                color: #facc15;
+                border: 1px solid #334155;
+                padding: 2px 10px;
+                border-radius: 2px;
+            }
+            QPushButton:hover {
+                background-color: #334155;
+                color: #fde047;
+            }
+            QPushButton:disabled {
+                color: #64748b;
+            }
+        """)
+        self.benchmark_btn.clicked.connect(self._on_run_benchmark_clicked)
+        b_layout.addWidget(self.benchmark_btn)
+
         # Copy Output Button
         self.copy_btn = QPushButton("Copy All", bar)
         self.copy_btn.setFixedHeight(24)
@@ -584,6 +612,71 @@ class BackEndConsoleWindow(QMainWindow):
             '[Console cleared by user — new logs will appear below]'
             '</div>'
         )
+
+    def _log_benchmark_line(self, message: str, level: str = "INFO"):
+        entry = LogEntry(
+            timestamp=time.strftime("%H:%M:%S"),
+            level=level,
+            source="benchmark",
+            message=message,
+            is_raw=False,
+        )
+        self.buffer.add_entry(entry)
+        self.signaler.new_entry.emit(entry)
+
+    def _on_run_benchmark_clicked(self):
+        manifest_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Benchmark Manifest",
+            "",
+            "Manifests (*.docx *.json *.csv *.txt);;All Files (*.*)",
+        )
+        if not manifest_path:
+            return
+        report_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Benchmark Report (Optional)",
+            "benchmark_report.md",
+            "Markdown (*.md);;CSV (*.csv);;All Files (*.*)",
+        )
+        self.run_benchmark_harness(manifest_path, output_report_path=report_path or None)
+
+    def run_benchmark_harness(self, manifest_path: str, output_report_path: Optional[str] = None):
+        """Runs Default vs. Auto-Tuned benchmark comparisons on a background thread."""
+        from deckspool.pretester import (
+            format_benchmark_markdown,
+            load_benchmark_manifest,
+            run_benchmark_suite,
+        )
+
+        self.benchmark_btn.setEnabled(False)
+        self._log_benchmark_line(f"Starting benchmark harness using manifest: {manifest_path}")
+
+        def worker():
+            try:
+                sources = load_benchmark_manifest(manifest_path)
+                if not sources:
+                    self._log_benchmark_line("Manifest contained no video entries.", level="WARNING")
+                    return
+                rows = run_benchmark_suite(
+                    sources,
+                    output_report_path=output_report_path,
+                    log_fn=lambda msg: self._log_benchmark_line(msg),
+                )
+                md = format_benchmark_markdown(rows)
+                for line in md.splitlines():
+                    self._log_benchmark_line(line)
+                self._log_benchmark_line(f"Benchmark harness complete ({len(rows)} video(s)).")
+            except Exception as exc:
+                self._log_benchmark_line(f"Benchmark harness failed: {exc}", level="ERROR")
+            finally:
+                try:
+                    from PySide6.QtCore import QTimer
+                    QTimer.singleShot(0, lambda: self.benchmark_btn.setEnabled(True))
+                except Exception:
+                    pass
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def toggle_visibility(self) -> bool:
         """Toggles the window visibility and returns True if now visible, False if hidden."""

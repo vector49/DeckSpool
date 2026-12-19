@@ -47,6 +47,9 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QSizePolicy,
     QGraphicsOpacityEffect,
+    QTableWidget,
+    QTableWidgetItem,
+    QHeaderView,
 )
 from PySide6.QtCore import (
     Qt,
@@ -84,6 +87,7 @@ from deckspool.worker import ExtractionWorker
 from deckspool.deduplicator import deduplicate_pdf, DeduplicationResult
 from deckspool.font_manager import font_manager, get_app_icon, setup_windows_app_id
 from deckspool.backend_console import backend_console_manager, BackEndConsoleWindow
+from deckspool.pretester import PreTestResult, analyze_video
 
 logger = logging.getLogger(__name__)
 
@@ -1150,6 +1154,10 @@ class DeckSpoolApp(QMainWindow):
         self._opacity_effect: Optional[QGraphicsOpacityEffect] = None
         self._theme_anim: Optional[QPropertyAnimation] = None
         self.backend_console: Optional[BackEndConsoleWindow] = None
+        self._pretest_snapshot: Optional[dict] = None
+        self._last_pretest_result: Optional[PreTestResult] = None
+        self._autotune_dialog: Optional[QDialog] = None
+        self._is_pretesting: bool = False
 
         # Build UI Hierarchy
         self._setup_root_container()
@@ -1843,6 +1851,41 @@ class DeckSpoolApp(QMainWindow):
         r_layout.addWidget(self.preview_frame, stretch=1)
 
         # Action Buttons (Anchored at bottom)
+        autotune_row = QWidget(self.right_col)
+        at_layout = QHBoxLayout(autotune_row)
+        at_layout.setContentsMargins(0, 2, 0, 0)
+        at_layout.setSpacing(8)
+
+        self.auto_tune_btn = NeoButton(
+            "Auto-Tune (Pre-Test)",
+            bg_color=COLOR_NEO_YELLOW,
+            hover_color=COLOR_NEO_YELLOW_HOVER,
+            height=34,
+            corner_radius=0,
+            font_size=12,
+            parent=autotune_row,
+        )
+        self.auto_tune_btn.setToolTip("Probe the selected video and tune PDF-affecting parameters automatically")
+        self.auto_tune_btn.clicked.connect(self._on_auto_tune_clicked)
+        at_layout.addWidget(self.auto_tune_btn, stretch=1)
+
+        self.restore_prev_btn = NeoButton(
+            "Restore Previous",
+            bg_color=COLOR_NEO_BLUE,
+            hover_color=COLOR_NEO_BLUE_HOVER,
+            height=34,
+            corner_radius=0,
+            font_size=11,
+            parent=autotune_row,
+        )
+        self.restore_prev_btn.setFixedWidth(132)
+        self.restore_prev_btn.setEnabled(False)
+        self.restore_prev_btn.setToolTip("Revert parameters back to your pre-test snapshot")
+        self.restore_prev_btn.clicked.connect(self._on_restore_previous_clicked)
+        at_layout.addWidget(self.restore_prev_btn)
+
+        r_layout.addWidget(autotune_row)
+
         btn_row = QWidget(self.right_col)
         br_layout = QHBoxLayout(btn_row)
         br_layout.setContentsMargins(0, 4, 0, 0)
@@ -2212,6 +2255,170 @@ class DeckSpoolApp(QMainWindow):
                 self.timestamp_pos_label.setStyleSheet(f"color: {t.text_dim}; border: none; font-weight: bold; font-family: 'Plus Jakarta Sans', sans-serif;")
             self.timestamp_pos_dropdown.setEnabled(False)
 
+    # ---------------- Auto-Tune (Pre-Test) Snapshot & Flow ----------------
+
+    def _snapshot_parameters(self) -> dict:
+        """Captures current live GUI values for all PDF-affecting parameters."""
+        custom_box = (0.75, 0.70, 0.25, 0.30)
+        try:
+            parts = [float(p.strip()) for p in self.custom_box_entry.get().split(",")]
+            if len(parts) == 4 and all(0.0 <= p <= 1.0 for p in parts):
+                custom_box = tuple(parts)
+        except Exception:
+            pass
+        return {
+            "sample_interval": float(self.sample_interval_slider.get()),
+            "similarity_threshold": float(self.similarity_slider.get()),
+            "debounce_settle_time": float(self.debounce_slider.get()),
+            "min_slide_duration": float(self.min_duration_slider.get()),
+            "mask_presenter": bool(self.mask_presenter_switch.isChecked()),
+            "presenter_mode": PresenterMaskMode(self.pip_mode_dropdown.get()),
+            "custom_roi_box": custom_box,
+            "ignore_chrome": bool(self.ignore_chrome_switch.isChecked()),
+            "canvas_auto_crop": bool(self.auto_crop_switch.isChecked()),
+            "prune_global_duplicates": bool(self.prune_duplicates_switch.isChecked()),
+            "filter_narrator_frames": bool(self.filter_narrator_switch.isChecked()),
+        }
+
+    def _apply_parameters_dict(self, params: dict):
+        """Writes parameter values visibly into the live GUI controls."""
+        if "sample_interval" in params:
+            self.sample_interval_slider.set(float(params["sample_interval"]))
+        if "similarity_threshold" in params:
+            self.similarity_slider.set(float(params["similarity_threshold"]))
+        if "debounce_settle_time" in params:
+            self.debounce_slider.set(float(params["debounce_settle_time"]))
+        if "min_slide_duration" in params:
+            self.min_duration_slider.set(float(params["min_slide_duration"]))
+
+        if "mask_presenter" in params:
+            self.mask_presenter_switch.setChecked(bool(params["mask_presenter"]))
+        if "presenter_mode" in params:
+            mode = params["presenter_mode"]
+            mode_val = mode.value if isinstance(mode, PresenterMaskMode) else str(mode)
+            self.pip_mode_dropdown.set(mode_val)
+        if "custom_roi_box" in params and params["custom_roi_box"]:
+            box = params["custom_roi_box"]
+            self.custom_box_entry.setText(",".join(f"{float(v):.2f}" for v in box))
+
+        self._update_pip_mode_ui_state()
+
+        if "ignore_chrome" in params:
+            self.ignore_chrome_switch.setChecked(bool(params["ignore_chrome"]))
+        if "canvas_auto_crop" in params:
+            self.auto_crop_switch.setChecked(bool(params["canvas_auto_crop"]))
+        if "prune_global_duplicates" in params:
+            self.prune_duplicates_switch.setChecked(bool(params["prune_global_duplicates"]))
+        if "filter_narrator_frames" in params:
+            self.filter_narrator_switch.setChecked(bool(params["filter_narrator_frames"]))
+
+    def _on_restore_previous_clicked(self):
+        """Restores the saved pre-test parameter snapshot into the live GUI."""
+        if not self._pretest_snapshot:
+            return
+        self._apply_parameters_dict(self._pretest_snapshot)
+        self.status_label.setStyleSheet(
+            f"color: {self.theme.text}; border: none; background: transparent; "
+            "font-family: 'Plus Jakarta Sans', sans-serif; font-weight: bold;"
+        )
+        self.status_label.setText("Restored previous parameters.")
+
+    def _on_auto_tune_clicked(self):
+        """Runs the headless pre-tester on the currently selected local video."""
+        if self.is_processing or self._is_pretesting:
+            return
+
+        input_val = clean_file_path(self.input_entry.get())
+        if not input_val:
+            QMessageBox.warning(
+                self,
+                "Missing Video",
+                "Please select a local video file before running Auto-Tune.",
+            )
+            return
+
+        source_type = (
+            SourceType.YOUTUBE
+            if self.source_segmented.get() == SourceType.YOUTUBE.value
+            else SourceType.LOCAL_FILE
+        )
+        if source_type == SourceType.YOUTUBE or not os.path.isfile(input_val):
+            QMessageBox.information(
+                self,
+                "Local File Required",
+                "Auto-Tune currently probes local video files for fast stratified sampling. "
+                "Please select a local video file.",
+            )
+            return
+
+        snapshot = self._snapshot_parameters()
+        self._pretest_snapshot = snapshot
+        self.restore_prev_btn.setEnabled(True)
+
+        self._is_pretesting = True
+        self.auto_tune_btn.setEnabled(False)
+        self.start_btn.setEnabled(False)
+        self.progress_bar.configure(progress_color=self.theme.yellow)
+        self.progress_bar.set(0.0)
+        self.status_label.setStyleSheet(
+            f"color: {self.theme.text}; border: none; background: transparent; "
+            "font-family: 'Plus Jakarta Sans', sans-serif; font-weight: bold;"
+        )
+        self.status_label.setText("Running Auto-Tune pre-test...")
+
+        def run_probe():
+            def on_progress(pct: float, text: str):
+                QTimer.singleShot(0, lambda p=pct, t=text: self._on_pretest_progress(p, t))
+
+            result = analyze_video(
+                input_val,
+                snapshot,
+                progress_callback=on_progress,
+            )
+            QTimer.singleShot(0, lambda r=result: self._on_pretest_complete(r))
+
+        threading.Thread(target=run_probe, daemon=True).start()
+
+    def _on_pretest_progress(self, pct: float, status_text: str):
+        if not self._is_pretesting:
+            return
+        self.progress_bar.set(max(0.0, min(1.0, float(pct))))
+        self.status_label.setText(status_text)
+
+    def _on_pretest_complete(self, result: PreTestResult):
+        self._is_pretesting = False
+        self._last_pretest_result = result
+        self.auto_tune_btn.setEnabled(True)
+        self.start_btn.setEnabled(True)
+        self.progress_bar.set(1.0 if not result.warnings else 0.0)
+
+        cache_tag = " (cached)" if result.cache_hit else f" ({result.elapsed_ms / 1000.0:.1f}s)"
+
+        if not result.has_changes_or_warnings():
+            # No-change fast path: skip confirmation dialog entirely.
+            self.status_label.setText(
+                f"Pre-test complete — current parameters look optimal{cache_tag}."
+            )
+            return
+
+        # Apply tuned values directly into live GUI controls so user sees exact changes.
+        if result.changes:
+            self._apply_parameters_dict(result.recommended_params)
+
+        self.status_label.setText(
+            f"Auto-Tune detected: {result.profile} [{result.confidence}]{cache_tag}"
+        )
+
+        dialog = AutoTuneConfirmDialog(
+            parent=self,
+            result=result,
+            on_extract=self._on_start_clicked,
+            on_cancel_restore=self._on_restore_previous_clicked,
+            theme=self.theme,
+        )
+        self._autotune_dialog = dialog
+        dialog.show()
+
     # ---------------- Start & Cancellation Pipeline ----------------
 
     def _on_start_clicked(self):
@@ -2311,6 +2518,10 @@ class DeckSpoolApp(QMainWindow):
         self.output_entry.setEnabled(enabled)
         self.output_browse_btn.setEnabled(enabled)
         self.header_dedup_btn.setEnabled(enabled)
+        if hasattr(self, "auto_tune_btn"):
+            self.auto_tune_btn.setEnabled(enabled)
+        if hasattr(self, "restore_prev_btn"):
+            self.restore_prev_btn.setEnabled(enabled and self._pretest_snapshot is not None)
         self.cancel_btn.setEnabled(processing)
 
         # View PDF is only enabled when not processing AND an extracted output PDF is ready
@@ -2689,6 +2900,10 @@ class DeckSpoolApp(QMainWindow):
         if hasattr(self, "preview_label"):
             self.preview_label.set_theme(t)
 
+        if hasattr(self, "auto_tune_btn"):
+            self.auto_tune_btn.set_theme(t)
+        if hasattr(self, "restore_prev_btn"):
+            self.restore_prev_btn.set_theme(t)
         if hasattr(self, "start_btn"):
             self.start_btn.set_theme(t)
         if hasattr(self, "cancel_btn"):
@@ -2722,6 +2937,189 @@ class DeckSpoolApp(QMainWindow):
         self.status_label.setStyleSheet(f"color: {self.theme.text}; border: none; background: transparent; font-family: 'Plus Jakarta Sans', sans-serif; font-weight: bold;")
         self.status_label.setText("Extraction cancelled by user.")
         _show_info(self, "Cancelled", "Video extraction was stopped.")
+
+
+# ==============================================================================
+# Modal Dialog: Auto-Tune Confirmation Dialog
+# ==============================================================================
+
+class AutoTuneConfirmDialog(QDialog):
+    """Minimal 'Parameters have been changed' dialog with expandable View diff panel."""
+
+    def __init__(
+        self,
+        parent,
+        result: PreTestResult,
+        on_extract: Callable[[], None],
+        on_cancel_restore: Callable[[], None],
+        theme: Optional[NeoTheme] = None,
+    ):
+        super().__init__(parent)
+        self.theme = theme or getattr(parent, "theme", None) or get_current_theme()
+        self._result = result
+        self._on_extract = on_extract
+        self._on_cancel_restore = on_cancel_restore
+        self._details_visible = False
+
+        t = self.theme
+        has_changes = bool(result.changes)
+        title_text = "Parameters have been changed" if has_changes else "Pre-test warning"
+        self.setWindowTitle(title_text)
+        self.setWindowIcon(get_app_icon())
+        self.setMinimumWidth(480)
+        self.setModal(True)
+        self.setStyleSheet(f"QDialog {{ background-color: {t.canvas_bg}; }}")
+
+        root_layout = QVBoxLayout(self)
+        root_layout.setContentsMargins(16, 16, 16, 16)
+
+        card = QFrame(self)
+        card.setObjectName("autotune_card")
+        card.setStyleSheet(f"""
+            QFrame#autotune_card {{
+                background-color: {t.card_bg};
+                border: 2px solid {t.border};
+                border-radius: 0px;
+            }}
+        """)
+        c_layout = QVBoxLayout(card)
+        c_layout.setContentsMargins(16, 14, 16, 16)
+        c_layout.setSpacing(10)
+
+        header = create_neo_card_header(
+            "PARAMETERS HAVE BEEN CHANGED" if has_changes else "PRE-TEST NOTICE",
+            t.yellow if has_changes else t.orange,
+            card,
+        )
+        header.set_theme(t)
+        c_layout.addWidget(header)
+
+        summary_text = (
+            f"Auto-Tune adjusted {len(result.changes)} parameter(s) in the live controls."
+            if has_changes
+            else "No parameters were changed, but the pre-tester raised a warning."
+        )
+        msg_lbl = NeoLabel(summary_text, card)
+        msg_lbl.setWordWrap(True)
+        msg_lbl.setStyleSheet(
+            f"color: {t.text}; border: none; background: transparent; "
+            "font-family: 'Plus Jakarta Sans', sans-serif; font-weight: bold;"
+        )
+        c_layout.addWidget(msg_lbl)
+
+        # Collapsible View Panel (hidden by default for minimal dialog UX)
+        self.details_panel = QFrame(card)
+        self.details_panel.setObjectName("autotune_details")
+        self.details_panel.setStyleSheet(f"""
+            QFrame#autotune_details {{
+                background-color: {t.card_bg_alt};
+                border: 1.5px solid {t.border};
+                border-radius: 0px;
+            }}
+        """)
+        d_layout = QVBoxLayout(self.details_panel)
+        d_layout.setContentsMargins(10, 8, 10, 10)
+        d_layout.setSpacing(6)
+
+        meta_lbl = NeoLabel(
+            f"Profile: {result.profile}   |   Confidence: {result.confidence}",
+            self.details_panel,
+        )
+        meta_lbl.setWordWrap(True)
+        meta_lbl.setStyleSheet(
+            f"color: {t.text}; border: none; background: transparent; "
+            "font-family: 'Space Mono', 'Consolas', monospace; font-size: 11px; font-weight: bold;"
+        )
+        d_layout.addWidget(meta_lbl)
+
+        if result.warnings:
+            warn_lbl = NeoLabel("\n".join(f"⚠ {w}" for w in result.warnings), self.details_panel)
+            warn_lbl.setWordWrap(True)
+            warn_lbl.setStyleSheet(
+                f"color: #000000; background-color: {t.orange}; border: 1.5px solid {t.border}; "
+                "padding: 6px; font-family: 'Plus Jakarta Sans', sans-serif; font-size: 11px;"
+            )
+            d_layout.addWidget(warn_lbl)
+
+        if result.changes:
+            table = QTableWidget(len(result.changes), 4, self.details_panel)
+            table.setHorizontalHeaderLabels(["Parameter", "Old", "New", "Reason"])
+            table.verticalHeader().setVisible(False)
+            table.setEditTriggers(QTableWidget.NoEditTriggers)
+            table.setSelectionMode(QTableWidget.NoSelection)
+            table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+            table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+            table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+            table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
+            table.setMinimumHeight(min(220, 42 + len(result.changes) * 32))
+            table.setStyleSheet(f"""
+                QTableWidget {{
+                    background-color: {t.inner_bg};
+                    color: {t.text};
+                    border: 1.5px solid {t.border};
+                    gridline-color: {t.border_muted};
+                    font-size: 11px;
+                }}
+                QHeaderView::section {{
+                    background-color: {t.yellow};
+                    color: #000000;
+                    border: 1px solid {t.border};
+                    font-weight: bold;
+                    padding: 4px;
+                }}
+            """)
+            for row_idx, change in enumerate(result.changes):
+                table.setItem(row_idx, 0, QTableWidgetItem(change.label))
+                table.setItem(row_idx, 1, QTableWidgetItem(change.format_value(change.old)))
+                table.setItem(row_idx, 2, QTableWidgetItem(change.format_value(change.new)))
+                table.setItem(row_idx, 3, QTableWidgetItem(change.reason))
+            d_layout.addWidget(table)
+
+        self.details_panel.setVisible(False)
+        c_layout.addWidget(self.details_panel)
+
+        # Action Buttons: View | Extract | Cancel & Restore
+        btn_row = QWidget(card)
+        b_layout = QHBoxLayout(btn_row)
+        b_layout.setContentsMargins(0, 4, 0, 0)
+        b_layout.setSpacing(8)
+
+        self.view_btn = NeoButton("View", bg_color=t.blue, hover_color=t.blue_hover, height=38, font_size=12, parent=btn_row, theme=t)
+        self.view_btn.setFixedWidth(90)
+        self.view_btn.clicked.connect(self._toggle_details)
+        b_layout.addWidget(self.view_btn)
+
+        self.extract_btn = NeoButton("Extract", bg_color=t.green, hover_color=t.green_hover, height=38, font_size=12, parent=btn_row, theme=t)
+        self.extract_btn.clicked.connect(self._handle_extract)
+        b_layout.addWidget(self.extract_btn, stretch=1)
+
+        self.cancel_restore_btn = NeoButton("Cancel & Restore", bg_color=t.red, hover_color=t.red_hover, height=38, font_size=12, parent=btn_row, theme=t)
+        self.cancel_restore_btn.clicked.connect(self._handle_cancel_restore)
+        b_layout.addWidget(self.cancel_restore_btn, stretch=1)
+
+        c_layout.addWidget(btn_row)
+        root_layout.addWidget(card)
+        self.adjustSize()
+
+    def _toggle_details(self):
+        self._details_visible = not self._details_visible
+        self.details_panel.setVisible(self._details_visible)
+        self.view_btn.setText("Hide" if self._details_visible else "View")
+        if self._details_visible:
+            self.setMinimumWidth(680)
+        else:
+            self.setMinimumWidth(480)
+        self.adjustSize()
+
+    def _handle_extract(self):
+        self.close()
+        if self._on_extract:
+            self._on_extract()
+
+    def _handle_cancel_restore(self):
+        self.close()
+        if self._on_cancel_restore:
+            self._on_cancel_restore()
 
 
 # ==============================================================================
